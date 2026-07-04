@@ -3,7 +3,7 @@
 """集保籌碼瀏覽器(本機網頁版)。輸入代號即時產圖;已查過的記在 chips_cache/;
 會自動偵測集保新週並更新;支援「我的最愛」加入時點報酬追蹤。零相依(標準庫)。"""
 import sys, re, time, json, os, threading, webbrowser
-import urllib.request, urllib.parse, http.cookiejar, http.server
+import urllib.request, urllib.parse, urllib.error, http.cookiejar, http.server
 from datetime import datetime, timedelta
 
 import base64
@@ -18,6 +18,90 @@ LBL = ["1-999","1,000-5,000","5,001-10,000","10,001-15,000","15,001-20,000",
        "20,001-30,000","30,001-40,000","40,001-50,000","50,001-100,000",
        "100,001-200,000","200,001-400,000","400,001-600,000","600,001-800,000",
        "800,001-1,000,000","1,000,001以上"]
+
+# ---- GitHub 私有 repo 當持久倉庫(存「我的最愛」+「查過的歷史/快取」) ----
+# 只有同時設了環境變數 GH_TOKEN 與 GH_REPO 才啟用;沒設就跟原本一樣純本地。
+GH_TOKEN  = os.environ.get("GH_TOKEN", "")
+GH_REPO   = os.environ.get("GH_REPO", "")       # 例 "kuhper/tdcc-chip-data"
+GH_BRANCH = os.environ.get("GH_BRANCH", "main")
+GH_ON     = bool(GH_TOKEN and GH_REPO)
+_GH_SHA   = {}
+_GH_LOCK  = threading.Lock()
+
+def _gh_api(method, path, payload=None):
+    url = "https://api.github.com/repos/%s/%s" % (GH_REPO, path)
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Authorization", "Bearer " + GH_TOKEN)
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("X-GitHub-Api-Version", "2022-11-28")
+    req.add_header("User-Agent", "tdcc-chip-viewer")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        body = r.read().decode("utf-8")
+    return json.loads(body) if body else {}
+
+def _gh_rel(local_path):
+    return os.path.relpath(local_path, DATA_DIR).replace(os.sep, "/")
+
+def gh_get_file(relpath):
+    try:
+        j = _gh_api("GET", "contents/%s?ref=%s" % (relpath, GH_BRANCH))
+    except urllib.error.HTTPError as e:
+        if e.code == 404: return None, None
+        raise
+    sha = j.get("sha")
+    if sha: _GH_SHA[relpath] = sha
+    return base64.b64decode(j.get("content", "") or ""), sha
+
+def gh_list_dir(relpath):
+    try:
+        j = _gh_api("GET", "contents/%s?ref=%s" % (relpath, GH_BRANCH))
+    except urllib.error.HTTPError as e:
+        if e.code == 404: return []
+        raise
+    return [it["name"] for it in j if isinstance(it, dict) and it.get("type") == "file"]
+
+def gh_pull_all():
+    if not GH_ON: return
+    n = 0
+    try:
+        c, _ = gh_get_file("favorites.json")
+        if c is not None:
+            with open(FAVFILE, "wb") as fh: fh.write(c)
+            n += 1
+        for name in gh_list_dir("chips_cache"):
+            if not name.endswith(".json"): continue
+            c, _ = gh_get_file("chips_cache/" + name)
+            if c is not None:
+                with open(os.path.join(CACHE, name), "wb") as fh: fh.write(c)
+                n += 1
+        print("  [GitHub] 從倉庫拉回 %d 個檔案" % n)
+    except Exception as e:
+        print("  [GitHub] 拉取失敗，改用本地：%s" % e)
+
+def gh_push_file(local_path):
+    if not GH_ON: return
+    relpath = _gh_rel(local_path)
+    try:
+        with open(local_path, "rb") as fh: raw = fh.read()
+        payload = {"message": "update %s" % relpath,
+                   "content": base64.b64encode(raw).decode("ascii"),
+                   "branch": GH_BRANCH}
+        with _GH_LOCK:
+            sha = _GH_SHA.get(relpath)
+            if sha: payload["sha"] = sha
+            try:
+                j = _gh_api("PUT", "contents/%s" % relpath, payload)
+            except urllib.error.HTTPError as e:
+                if e.code in (409, 422):          # sha 過期，重抓一次再存
+                    _c, _s = gh_get_file(relpath)
+                    if _s: payload["sha"] = _s
+                    j = _gh_api("PUT", "contents/%s" % relpath, payload)
+                else:
+                    raise
+            _GH_SHA[relpath] = j["content"]["sha"]
+    except Exception as e:
+        print("  [GitHub] 上傳 %s 失敗（已存本地，下次會再試）：%s" % (relpath, e))
 
 def make_opener():
     cj = http.cookiejar.CookieJar()
@@ -147,6 +231,7 @@ def get_payload(stock, force):
         print("  抓取 %s ..."%stock)
     p=scrape(stock)
     json.dump(p,open(fp,"w",encoding="utf-8"),ensure_ascii=False)
+    gh_push_file(fp)
     p["_status"]="已更新到 "+p["labels"][-1]
     return p
 
@@ -166,7 +251,9 @@ def load_fav():
     try: f=json.load(open(FAVFILE,encoding="utf-8"))
     except Exception: f={}
     f.setdefault("active",{}); f.setdefault("closed",[]); return f
-def save_fav(f): json.dump(f,open(FAVFILE,"w",encoding="utf-8"),ensure_ascii=False)
+def save_fav(f):
+    json.dump(f,open(FAVFILE,"w",encoding="utf-8"),ensure_ascii=False)
+    gh_push_file(FAVFILE)
 def fav_add(stock):
     f=load_fav()
     if stock in f["active"]: return
@@ -502,6 +589,7 @@ let _rt;window.addEventListener('resize',()=>{clearTimeout(_rt);_rt=setTimeout((
 </script></body></html>"""
 
 def main():
+    gh_pull_all()
     envport=os.environ.get("PORT")
     if envport:
         port=int(envport)
