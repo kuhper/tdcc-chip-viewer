@@ -376,11 +376,12 @@ details{margin-top:8px}
 <div class="sub">輸入代號即時產生:z-score 熱力圖 + 各級距占比 + 焦點疊股價。點熱力圖任一格,下方兩張圖會跳到該週、該級距。</div>
 <div class="card">
   <div class="ctl">
-    <input id="code" placeholder="代號 例 6291" style="width:140px">
-    <button id="go">查詢</button>
+    <input id="code" placeholder="代號 例 6291（可連續輸入排隊）" style="width:210px">
+    <button id="go">查詢 / 加入待查</button>
     <label><input type="checkbox" id="fc"> 強制重新抓取</label>
     <span id="status" style="margin-left:4px;font-size:13px;color:#555"></span>
   </div>
+  <div id="queue" style="margin:2px 0 4px"></div>
   <div><span style="font-size:13px;color:#6b6b6b">已查過:</span> <span id="saved"></span> <button id="refall" style="display:none"></button></div>
 </div>
 
@@ -424,23 +425,68 @@ details{margin-top:8px}
 </div>
 <script>
 let P=null,CURM='pct',SELT=10,SELW=0,W=0,CW=11,X0=120,FAVSET=new Set();
+let QUEUE=[],BUSY=false;
 function calcDims(){const cw=el('hmwrap_inner')||el('hm');const mob=window.innerWidth<600;X0=mob?82:120;const avail=(cw?cw.clientWidth:window.innerWidth)-(mob?22:32);CW=Math.max(5,Math.min(13,Math.floor((avail-X0)/Math.max(W,1))));}
 
 const el=id=>document.getElementById(id);
+function displayPayload(j){
+  P=j;CURM='pct';
+  el('app').style.display='block';
+  el('status').textContent='✓ '+P.stock+' '+(P.name||'')+(P._status?'　'+P._status:'');
+  renderAll();
+}
 async function loadStock(code,force){
   code=(code||'').trim(); if(!code) return;
-  el('status').textContent='抓取 '+code+' 中…(已存過的很快;新股約 40 秒)';
-  el('go').disabled=true;
+  el('status').textContent='讀取 '+code+' …';
   try{
     const r=await fetch('/api/chips?stock='+encodeURIComponent(code)+(force?'&force=1':''));
     const j=await r.json();
-    if(j.error){el('status').textContent='✗ '+code+'：'+j.error;el('go').disabled=false;return;}
-    P=j;CURM='pct';
-    el('status').textContent='✓ '+P.stock+' '+(P.name||'')+(P._status?'　'+P._status:'');
-    el('app').style.display='block';
-    renderAll();loadSaved();
+    if(j.error){el('status').textContent='✗ '+code+'：'+j.error;return;}
+    displayPayload(j); loadSaved();
   }catch(e){el('status').textContent='✗ 連線錯誤：'+e;}
-  el('go').disabled=false;
+}
+// ---- 待查佇列：邊查邊排隊，逐檔依序抓取（不並行）----
+function renderQueue(){
+  const box=el('queue'); if(!box) return;
+  if(!QUEUE.length){box.innerHTML='';return;}
+  let h='<span style="font-size:13px;color:#6b6b6b">待查佇列：</span> ';
+  QUEUE.forEach(q=>{
+    const ic=q.status==='run'?'⟳':q.status==='done'?'✓':q.status==='err'?'✗':'⏳';
+    const cl=q.status==='run'?'color:#D85A30;font-weight:600':q.status==='done'?'color:#0F6E56':q.status==='err'?'color:#c0392b':'color:#888';
+    const tip=q.status==='run'?'抓取中…約40秒':q.status==='done'?'完成，點看圖':q.status==='err'?'失敗':'排隊中';
+    h+='<button data-q="'+q.code+'" title="'+tip+'" style="padding:3px 9px;margin:0 5px 5px 0;font-size:13px;'+cl+'">'+ic+' '+q.code+'</button>';
+  });
+  if(QUEUE.some(q=>q.status==='done'||q.status==='err'))
+    h+='<button id="qclear" style="padding:3px 9px;font-size:12px;color:#888">清掉已完成</button>';
+  box.innerHTML=h;
+  box.querySelectorAll('[data-q]').forEach(e=>e.onclick=()=>{const q=QUEUE.find(x=>x.code===e.dataset.q);if(q&&q.status==='done')loadStock(q.code,false);});
+  const qc=el('qclear'); if(qc) qc.onclick=()=>{QUEUE=QUEUE.filter(q=>q.status==='wait'||q.status==='run');renderQueue();};
+}
+function enqueue(code){
+  code=(code||'').trim(); if(!code) return;
+  if(!/^\w{3,6}$/.test(code)){el('status').textContent='✗ 代號格式錯誤：'+code;return;}
+  if(QUEUE.some(q=>q.code===code&&(q.status==='wait'||q.status==='run'))){el('status').textContent='「'+code+'」已在待查佇列';el('code').value='';return;}
+  QUEUE=QUEUE.filter(q=>!(q.code===code&&(q.status==='done'||q.status==='err')));
+  QUEUE.push({code:code,status:'wait',force:el('fc').checked});
+  el('code').value=''; renderQueue(); pump();
+}
+async function pump(){
+  if(BUSY) return;
+  const item=QUEUE.find(q=>q.status==='wait'); if(!item) return;
+  BUSY=true; item.status='run'; renderQueue();
+  const waiting=QUEUE.filter(q=>q.status==='wait').length;
+  el('status').textContent='抓取 '+item.code+' 中…（約40秒'+(waiting?'，後面還排 '+waiting+' 檔':'')+'）';
+  try{
+    const r=await fetch('/api/chips?stock='+encodeURIComponent(item.code)+(item.force?'&force=1':''));
+    const j=await r.json();
+    if(j.error){item.status='err';el('status').textContent='✗ '+item.code+'：'+j.error;}
+    else{item.status='done';
+      if(!P) displayPayload(j);
+      else el('status').textContent='✓ '+item.code+' '+(j.name||'')+' 完成'+(QUEUE.some(q=>q.status==='wait')?'，接著下一檔…':'（全部完成）');
+      loadSaved(); loadFav();
+    }
+  }catch(e){item.status='err';el('status').textContent='✗ '+item.code+'：連線錯誤';}
+  renderQueue(); BUSY=false; pump();
 }
 async function loadSaved(){
   try{const r=await fetch('/api/saved');const j=await r.json();
@@ -568,8 +614,8 @@ function drawFocus(){
   box.innerHTML=s;
 }
 function setMode(m){CURM=m;el('mp').classList.toggle('on',m==='pct');el('mn').classList.toggle('on',m==='ppl');drawHM();drawPrice();drawBars();drawFocus();}
-el('go').onclick=()=>loadStock(el('code').value,el('fc').checked);
-el('code').addEventListener('keydown',e=>{if(e.key==='Enter')el('go').click();});
+el('go').onclick=()=>enqueue(el('code').value);
+el('code').addEventListener('keydown',e=>{if(e.key==='Enter')enqueue(el('code').value);});
 el('wk').onchange=()=>{SELW=+el('wk').value;drawBars();drawHM();drawPrice();drawFocus();};
 el('ex').onchange=drawBars;
 el('mp').onclick=()=>setMode('pct'); el('mn').onclick=()=>setMode('ppl');
@@ -577,12 +623,9 @@ el('pxck').onchange=drawPrice;
 el('star').onclick=async()=>{if(!P)return;const inf=FAVSET.has(P.stock);el('star').disabled=true;
   try{await fetch('/api/fav/'+(inf?'remove':'add')+'?stock='+encodeURIComponent(P.stock));}catch(e){}
   el('star').disabled=false;loadFav();};
-el('refall').onclick=async()=>{
+el('refall').onclick=()=>{
   const list=JSON.parse(el('refall').dataset.stale||'[]');if(!list.length)return;
-  el('refall').disabled=true;
-  for(let i=0;i<list.length;i++){el('status').textContent='更新中 '+(i+1)+'/'+list.length+'：'+list[i]+' …（每檔約40秒）';
-    try{await fetch('/api/chips?stock='+encodeURIComponent(list[i]));}catch(e){}}
-  el('status').textContent='✓ 已更新 '+list.length+' 檔';el('refall').disabled=false;loadSaved();
+  list.forEach(c=>enqueue(c));
 };
 loadSaved(); loadFav();
 let _rt;window.addEventListener('resize',()=>{clearTimeout(_rt);_rt=setTimeout(()=>{if(P){calcDims();drawHM();drawPrice();drawFocus();}},200);});
