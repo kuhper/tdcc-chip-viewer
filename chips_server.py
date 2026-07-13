@@ -345,6 +345,8 @@ label{font-size:13px;color:var(--mut)}
 .val{text-align:right;font-variant-numeric:tabular-nums;color:#333}
 .tlbl{text-align:right;color:#555;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hmwrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.hml{position:sticky;left:0;background:var(--card);z-index:2;box-shadow:0 0 0 1px var(--card)}
+.mobonly{display:none}
 .legend{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--mut);margin:8px 0}
 .sw{display:inline-block;width:44px;height:12px;border-radius:2px}
 .kv{display:flex;gap:18px;flex-wrap:wrap;font-size:13px;color:#333;margin-top:8px}
@@ -362,7 +364,8 @@ details{margin-top:8px}
   h1{font-size:18px}
   h2{font-size:15px;margin:20px 0 6px}
   .card{padding:10px 12px}
-  .barrow{grid-template-columns:88px 1fr 46px;font-size:11px;gap:5px}
+  .barrow{grid-template-columns:106px 1fr 46px;font-size:11px;gap:5px}
+  .mobonly{display:inline}
   #meta{font-size:14px;padding:3px 10px}
   .ctl{gap:7px}
   input,select,button{padding:7px 10px;font-size:14px}
@@ -398,7 +401,7 @@ details{margin-top:8px}
 <div class="kv" id="kv"></div>
 
 <h2>① 逐級 z-score 熱力圖</h2>
-<div class="sub">每列以自身歷史標準化:橫向色帶=真實遷移,零星斑點=雜訊。<b>點任一格</b>:②分布圖跳到該週、③焦點圖跳到該級距(綠框=所選格,綠線=所選列,橘框=所選週)。</div>
+<div class="sub">每列以自身歷史標準化:橫向色帶=真實遷移,零星斑點=雜訊。<b>點任一格</b>:②分布圖跳到該週、③焦點圖跳到該級距(綠框=所選格,綠線=所選列,橘框=所選週)。<b class="mobonly">圖表可左右滑動,級距標籤會固定在左側。</b></div>
 <div class="card">
   <div class="ctl">
     <button id="mp" class="on">占比% z-score</button>
@@ -424,9 +427,16 @@ details{margin-top:8px}
 </div>
 </div>
 <script>
-let P=null,CURM='pct',SELT=10,SELW=0,W=0,CW=11,X0=120,FAVSET=new Set();
+let P=null,CURM='pct',SELT=10,SELW=0,W=0,CW=11,CH=19,X0=120,FAVSET=new Set();
 let QUEUE=[],BUSY=false;
-function calcDims(){const cw=el('hmwrap_inner')||el('hm');const mob=window.innerWidth<600;X0=mob?82:120;const avail=(cw?cw.clientWidth:window.innerWidth)-(mob?22:32);CW=Math.max(5,Math.min(13,Math.floor((avail-X0)/Math.max(W,1))));}
+const isMob=()=>window.innerWidth<600;
+function calcDims(){
+  const mob=isMob();X0=mob?104:120;CH=mob?24:19;
+  const wrap=el('hm')?el('hm').parentElement:null;
+  const avail=(wrap?wrap.clientWidth:window.innerWidth)-(mob?2:32);
+  const fit=Math.floor((avail-X0)/Math.max(W,1));
+  CW=mob?Math.max(12,Math.min(16,fit)):Math.max(5,Math.min(13,fit));
+}
 
 const el=id=>document.getElementById(id);
 function displayPayload(j){
@@ -532,6 +542,7 @@ function renderAll(){
   wk.value=SELW;
   el('pxlbl').style.display=P.PX?'':'none';
   setMode('pct'); updateStar();
+  requestAnimationFrame(()=>{[el('hm'),el('focus')].forEach(n=>{const w=n.parentElement;w.scrollLeft=w.scrollWidth;});});
 }
 function drawBars(){
   const i=SELW,v=P.PCT[i],excl=el('ex').checked;
@@ -548,20 +559,24 @@ function col(z){const a=Math.min(Math.abs(z)/2.2,1);if(Math.abs(z)<1e-6)return'#
   return z>0?'rgba(216,90,48,'+(a*0.9).toFixed(2)+')':'rgba(24,95,165,'+(a*0.9).toFixed(2)+')';}
 function drawHM(){
   const M=CURM==='pct'?P.PCT:P.PPL,z=zmat(M);
-  let h='<div style="display:grid;grid-template-columns:'+X0+'px repeat('+W+','+CW+'px);gap:1px;align-items:center;font-size:11px">';
+  const mob=isMob();
+  const row='display:flex;gap:1px;align-items:center;width:max-content;margin-bottom:1px;';
+  const lblc='flex:0 0 '+X0+'px;padding-right:6px;cursor:pointer;height:'+CH+'px;line-height:'+CH+'px;';
+  let h='<div style="font-size:'+(mob?10:11)+'px">';
   for(let t=0;t<15;t++){const selRow=(t===SELT);
-    h+='<div class="tlbl" data-t="'+t+'" style="padding-right:6px;cursor:pointer;'+(selRow?'color:#0F6E56;font-weight:600':'')+'">'+(selRow?'▸ ':'')+P.LBL[t]+'</div>';
-    for(let w=0;w<W;w++){const raw=M[w][t];let stl='height:19px;border-radius:2px;cursor:pointer;background:'+col(z[t][w]);
+    h+='<div style="'+row+'"><div class="tlbl hml" data-t="'+t+'" style="'+lblc+(selRow?'color:#0F6E56;font-weight:600':'')+'">'+(selRow?'▸ ':'')+P.LBL[t]+'</div>';
+    for(let w=0;w<W;w++){const raw=M[w][t];let stl='flex:0 0 '+CW+'px;height:'+CH+'px;border-radius:2px;cursor:pointer;background:'+col(z[t][w]);
       if(selRow&&w===SELW)stl+=';outline:2px solid #0F6E56;z-index:1';
       else if(selRow)stl+=';outline:1px solid #0F6E56';
       else if(w===SELW)stl+=';outline:1px solid #c9a36a';
       h+='<div data-t="'+t+'" data-w="'+w+'" title="'+P.LBL[t]+' '+P.labels[w]+' 值='+raw+(CURM==='pct'?'%':'人')+' z='+z[t][w].toFixed(2)+'" style="'+stl+'"></div>';}
+    h+='</div>';
   }
-  h+='<div></div>';
+  h+='<div style="'+row+'"><div class="hml" style="flex:0 0 '+X0+'px;height:44px"></div>';
   for(let w=0;w<W;w++){const lab=(w===SELW)?('<b style="color:#0F6E56">'+P.labels[w].slice(5)+'</b>'):(w%4===0?P.labels[w].slice(5):'');
-    h+='<div style="font-size:9px;color:#aaa;writing-mode:vertical-rl;height:38px;overflow:hidden">'+lab+'</div>';}
-  h+='</div>';
-  const c=el('hm');c.innerHTML=h;
+    h+='<div style="flex:0 0 '+CW+'px;font-size:'+(mob?10:9)+'px;color:#aaa;writing-mode:vertical-rl;height:44px;overflow:hidden">'+lab+'</div>';}
+  h+='</div></div>';
+  const c=el('hm'),wr=c.parentElement,sl=wr.scrollLeft;c.innerHTML=h;wr.scrollLeft=sl;
   c.querySelectorAll('[data-t]').forEach(e=>{e.onclick=()=>{
     SELT=+e.dataset.t;
     if(e.dataset.w!==undefined){SELW=+e.dataset.w;el('wk').value=SELW;drawBars();}
@@ -578,8 +593,8 @@ function priceLine(X,Yfn){
 }
 function fmtP(v){return v>=100?Math.round(v).toLocaleString():v.toFixed(1);}
 function drawPrice(){
-  const box=el('pxstrip');
-  if(!P.PX||!el('pxck').checked){box.innerHTML='';return;}
+  const box=el('pxstrip'),wr=box.parentElement,sl=wr.scrollLeft;
+  if(!P.PX||!el('pxck').checked){box.innerHTML='';wr.scrollLeft=sl;return;}
   const x0=X0,pitch=CW+1,w=x0+W*pitch,h=92,top=10,bot=18;
   const X=i=>x0+i*pitch+CW/2,Yfn=fr=>top+(h-top-bot)*(1-fr);
   const pl=priceLine(X,Yfn);if(!pl){box.innerHTML='';return;}
@@ -590,10 +605,10 @@ function drawPrice(){
   s+='<text x="'+(x0-6)+'" y="'+(top+4)+'" text-anchor="end" font-size="10" fill="#999">'+fmtP(pl.hi)+'</text>';
   s+='<text x="'+(x0-6)+'" y="'+(h-bot+4)+'" text-anchor="end" font-size="10" fill="#999">'+fmtP(pl.lo)+'</text>';
   s+='<text x="6" y="'+((top+h-bot)/2)+'" font-size="10" fill="#666">股價</text></svg>';
-  box.innerHTML=s;
+  box.innerHTML=s;wr.scrollLeft=sl;
 }
 function drawFocus(){
-  const box=el('focus');
+  const box=el('focus'),wr=box.parentElement,sl=wr.scrollLeft;
   const x0=X0,pitch=CW+1,w=x0+W*pitch,h=150,top=28,bot=24;
   const z=zmat(CURM==='pct'?P.PCT:P.PPL)[SELT];
   const zmax=Math.max(2.2,...z.map(v=>Math.abs(v)));
@@ -607,11 +622,12 @@ function drawFocus(){
   let dz='';for(let i=0;i<W;i++){dz+=(i?'L':'M')+X(i).toFixed(1)+' '+Yz(z[i]).toFixed(1)+' ';}
   s+='<path d="'+dz+'" fill="none" stroke="#0F6E56" stroke-width="1.9"/>';
   for(let i=0;i<W;i++){s+='<circle cx="'+X(i).toFixed(1)+'" cy="'+Yz(z[i]).toFixed(1)+'" r="1.6" fill="'+(z[i]>=0?'#D85A30':'#185FA5')+'"/>';}
-  s+='<text x="'+x0+'" y="16" font-size="12" fill="#0F6E56">焦點:'+P.LBL[SELT]+'　'+(CURM==='pct'?'占比':'人數')+' z-score(綠)vs 股價(灰)</text>';
+  if(isMob())s+='<text x="'+(w-2)+'" y="16" text-anchor="end" font-size="12" fill="#0F6E56">焦點:'+P.LBL[SELT]+'　'+(CURM==='pct'?'占比':'人數')+' z(綠)vs 股價(灰)</text>';
+  else s+='<text x="'+x0+'" y="16" font-size="12" fill="#0F6E56">焦點:'+P.LBL[SELT]+'　'+(CURM==='pct'?'占比':'人數')+' z-score(綠)vs 股價(灰)</text>';
   s+='<text x="'+(x0-6)+'" y="'+(Yz(zmax)+4)+'" text-anchor="end" font-size="10" fill="#999">+'+zmax.toFixed(1)+'</text>';
   s+='<text x="'+(x0-6)+'" y="'+(Yz(0)+4)+'" text-anchor="end" font-size="10" fill="#bbb">0</text>';
   s+='<text x="'+(x0-6)+'" y="'+(Yz(-zmax)+4)+'" text-anchor="end" font-size="10" fill="#999">-'+zmax.toFixed(1)+'</text></svg>';
-  box.innerHTML=s;
+  box.innerHTML=s;wr.scrollLeft=sl;
 }
 function setMode(m){CURM=m;el('mp').classList.toggle('on',m==='pct');el('mn').classList.toggle('on',m==='ppl');drawHM();drawPrice();drawBars();drawFocus();}
 el('go').onclick=()=>enqueue(el('code').value);
