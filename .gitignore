@@ -1,5 +1,6 @@
 # 個人資料與快取,不要上傳
 chips_cache/
+lending_cache/
 favorites.json
 chips_*.html
 __pycache__/
