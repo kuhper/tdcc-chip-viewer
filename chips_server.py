@@ -279,6 +279,88 @@ def fav_view():
     act.sort(key=lambda o:o["stock"])
     return {"active":act,"closed":f["closed"]}
 
+# ---- 借貸趨勢:TWSE「借貸款項擔保品餘額表」證券商不限用途款項借貸 每日趨勢 ----
+LEND_URL   = "https://www.twse.com.tw/rwd/zh/marginTrading/TWTA1U"
+LEND_CACHE = os.path.join(DATA_DIR, "lending_cache")
+os.makedirs(LEND_CACHE, exist_ok=True)
+LEND_START = os.environ.get("LEND_START", "20230101")   # 預設回溯起點,可用環境變數調整
+LEND_COLS  = {"prev":15, "buy":16, "sell":17, "repay":18, "change":19, "balance":20, "limit":21}
+_LEND_LOCK = threading.Lock()
+_LEND_PROG = {"building": False, "done": 0, "total": 0, "cur": ""}
+
+def _lend_num(s):
+    s=(s or "").replace(",","").strip()
+    return int(s) if re.match(r'^-?\d+$',s) else 0
+
+def lend_fetch_day(d):
+    url=LEND_URL+"?response=json&date="+d
+    req=urllib.request.Request(url,headers={"User-Agent":"Mozilla/5.0"})
+    with urllib.request.urlopen(req,timeout=30) as r:
+        j=json.loads(r.read().decode("utf-8","replace"))
+    if j.get("stat")!="OK" or not j.get("data"):
+        return {"date":d,"holiday":True}
+    tot={k:0 for k in LEND_COLS}
+    for row in j["data"]:
+        for k,i in LEND_COLS.items():
+            if i<len(row): tot[k]+=_lend_num(row[i])
+    tot["date"]=d; tot["n"]=len(j["data"])
+    return tot
+
+def lend_cache_path(d): return os.path.join(LEND_CACHE,d+".json")
+
+def lend_get_day(d,force=False):
+    fp=lend_cache_path(d)
+    if not force and os.path.exists(fp):
+        try: return json.load(open(fp,encoding="utf-8"))
+        except Exception: pass
+    tot=lend_fetch_day(d)
+    json.dump(tot,open(fp,"w",encoding="utf-8"),ensure_ascii=False)
+    gh_push_file(fp)
+    return tot
+
+def lend_trading_days(start,end):
+    d=datetime.strptime(start,"%Y%m%d"); e=datetime.strptime(end,"%Y%m%d")
+    out=[]
+    while d<=e:
+        if d.weekday()<5: out.append(d.strftime("%Y%m%d"))
+        d+=timedelta(days=1)
+    return out
+
+def lend_series():
+    arr=[]
+    if os.path.isdir(LEND_CACHE):
+        for fn in os.listdir(LEND_CACHE):
+            if not fn.endswith(".json"): continue
+            try:
+                o=json.load(open(os.path.join(LEND_CACHE,fn),encoding="utf-8"))
+                if not o.get("holiday"): arr.append(o)
+            except Exception: pass
+    arr.sort(key=lambda o:o["date"])
+    return arr
+
+def lend_build(start=None,end=None):
+    with _LEND_LOCK:
+        if _LEND_PROG["building"]: return
+        _LEND_PROG["building"]=True
+    try:
+        start=start or LEND_START
+        end=end or datetime.now().strftime("%Y%m%d")
+        days=lend_trading_days(start,end)
+        todo=[d for d in days if not os.path.exists(lend_cache_path(d))]
+        _LEND_PROG["total"]=len(days); _LEND_PROG["done"]=len(days)-len(todo)
+        for d in todo:
+            _LEND_PROG["cur"]=d
+            try: lend_get_day(d)
+            except Exception as e: print("  [借貸趨勢] %s 失敗:%s"%(d,e))
+            _LEND_PROG["done"]+=1
+            time.sleep(0.3)
+    finally:
+        _LEND_PROG["building"]=False; _LEND_PROG["cur"]=""
+
+def lend_start_build_async(start=None,end=None):
+    if _LEND_PROG["building"]: return
+    threading.Thread(target=lend_build,args=(start,end),daemon=True).start()
+
 class H(http.server.BaseHTTPRequestHandler):
     def _send(self,code,ctype,body):
         self.send_response(code); self.send_header("Content-Type",ctype)
@@ -302,6 +384,13 @@ class H(http.server.BaseHTTPRequestHandler):
         sk=(q.get("stock",[""])[0]).strip()
         if u.path in ("/","/index.html"):
             self._send(200,"text/html; charset=utf-8",APP_HTML.encode("utf-8")); return
+        if u.path=="/lending":
+            self._send(200,"text/html; charset=utf-8",LEND_HTML.encode("utf-8")); return
+        if u.path=="/api/lending":
+            s=(q.get("start",[""])[0]).strip() or None
+            e=(q.get("end",[""])[0]).strip() or None
+            lend_start_build_async(s,e)
+            self._json({"series":lend_series(),"progress":_LEND_PROG,"start":LEND_START}); return
         if u.path=="/api/saved": self._json(list_saved()); return
         if u.path=="/api/fav": self._json(fav_view()); return
         if u.path=="/api/fav/add":
@@ -376,7 +465,7 @@ details{margin-top:8px}
 }
 </style></head><body><div class="wrap">
 <h1>集保籌碼瀏覽器</h1>
-<div class="sub">輸入代號即時產生:z-score 熱力圖 + 各級距占比 + 焦點疊股價。點熱力圖任一格,下方兩張圖會跳到該週、該級距。</div>
+<div class="sub">輸入代號即時產生:z-score 熱力圖 + 各級距占比 + 焦點疊股價。點熱力圖任一格,下方兩張圖會跳到該週、該級距。　<a href="/lending" style="color:var(--accent)">→ 不限用途借貸每日趨勢圖</a></div>
 <div class="card">
   <div class="ctl">
     <input id="code" placeholder="代號 例 6291（可連續輸入排隊）" style="width:210px">
@@ -645,6 +734,108 @@ el('refall').onclick=()=>{
 };
 loadSaved(); loadFav();
 let _rt;window.addEventListener('resize',()=>{clearTimeout(_rt);_rt=setTimeout(()=>{if(P){calcDims();drawHM();drawPrice();drawFocus();}},200);});
+</script></body></html>"""
+
+LEND_HTML = r"""<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>不限用途借貸每日趨勢圖</title>
+<style>
+:root{--fg:#1c1c1c;--mut:#6b6b6b;--line:#e3e3e3;--card:#fff;--bg:#f6f6f4;--accent:#0F6E56}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:-apple-system,"Segoe UI","Noto Sans TC",Arial,sans-serif;line-height:1.6}
+.wrap{max-width:1080px;margin:0 auto;padding:22px 18px 60px}
+h1{font-size:22px;font-weight:600;margin:0 0 2px}
+.sub{color:var(--mut);font-size:13px;margin-bottom:6px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-top:10px}
+input,button{font:inherit;padding:6px 12px;border:1px solid #c9c9c9;border-radius:8px;background:#fff;cursor:pointer}
+input{cursor:text}
+button:hover{background:#f0f0ee}
+.ctl{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+label{font-size:13px;color:var(--mut)}
+.kv{display:flex;gap:22px;flex-wrap:wrap;font-size:14px;color:#333;margin-top:6px}
+.kv b{color:var(--accent);font-size:20px}
+.up{color:#c0392b}.down{color:#0F6E56}
+.hmwrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+a.back{color:var(--accent);text-decoration:none}
+@media(max-width:600px){.wrap{padding:12px 10px 50px}h1{font-size:18px}.card{padding:10px 12px}}
+</style></head><body><div class="wrap">
+<h1>不限用途借貸每日趨勢圖</h1>
+<div class="sub">資料來源:台灣證券交易所「借貸款項擔保品餘額表」(<a href="https://www.twse.com.tw/rwd/zh/marginTrading/TWTA1U?response=html" target="_blank">TWTA1U</a>) —「證券商不限用途款項借貸」欄位,逐日加總全市場今日餘額。　<a class="back" href="/">← 回集保籌碼瀏覽器</a></div>
+<div class="card">
+  <div class="ctl">
+    <label>起始日 <input id="ds" type="date"></label>
+    <label>結束日 <input id="de" type="date"></label>
+    <button id="go">更新 / 建立歷史</button>
+    <span id="status" style="font-size:13px;color:#555"></span>
+  </div>
+  <div class="kv" id="kv"></div>
+</div>
+<div class="card"><div class="hmwrap"><div id="chart"></div></div></div>
+</div>
+<script>
+const el=id=>document.getElementById(id);
+let S=[],TIMER=null;
+function toISO(d){return d.slice(0,4)+'-'+d.slice(4,6)+'-'+d.slice(6,8);}
+function toYMD(iso){return iso.replace(/-/g,'');}
+function fmtNum(v){return Math.round(v).toLocaleString();}
+async function poll(){
+  const p=new URLSearchParams();
+  if(el('ds').value) p.set('start',toYMD(el('ds').value));
+  if(el('de').value) p.set('end',toYMD(el('de').value));
+  const r=await fetch('/api/lending?'+p.toString());
+  const j=await r.json();
+  S=j.series||[];
+  if(!el('ds').value && j.start) el('ds').value=toISO(j.start);
+  drawKV(j.progress); drawChart();
+  if(j.progress&&j.progress.building){
+    el('status').textContent='建立中… '+j.progress.done+'/'+j.progress.total+'（處理到 '+(j.progress.cur?toISO(j.progress.cur):'')+'）';
+    clearTimeout(TIMER); TIMER=setTimeout(poll,2000);
+  }else{
+    el('status').textContent=S.length?('共 '+S.length+' 個交易日'):'尚無資料';
+  }
+}
+function drawKV(prog){
+  if(!S.length){el('kv').innerHTML='';return;}
+  const last=S[S.length-1],prev=S.length>1?S[S.length-2]:null;
+  const diff=prev?last.balance-prev.balance:null;
+  const pct=prev&&prev.balance?(diff/prev.balance*100):null;
+  let h='<div>最新日期<br><b>'+toISO(last.date)+'</b></div>';
+  h+='<div>今日餘額(仟股/張)<br><b>'+fmtNum(last.balance)+'</b></div>';
+  if(diff!=null) h+='<div>較前一交易日<br><b class="'+(diff>=0?'up':'down')+'">'+(diff>=0?'+':'')+fmtNum(diff)+' ('+(pct>=0?'+':'')+pct.toFixed(2)+'%)</b></div>';
+  el('kv').innerHTML=h;
+}
+function drawChart(){
+  const box=el('chart');
+  if(S.length<2){box.innerHTML='<div class="sub" style="padding:20px 0">資料不足，稍候或按「更新 / 建立歷史」</div>';return;}
+  const pitch=Math.max(3,Math.min(10,Math.floor(900/S.length))),X0=90,top=16,bot=34,h=280;
+  const w=X0+S.length*pitch+20;
+  const vals=S.map(o=>o.balance),lo=Math.min(...vals),hi=Math.max(...vals),rng=(hi-lo)||1;
+  const X=i=>X0+i*pitch,Y=v=>top+(h-top-bot)*(1-(v-lo)/rng);
+  let d='';S.forEach((o,i)=>{d+=(i?'L':'M')+X(i).toFixed(1)+' '+Y(o.balance).toFixed(1)+' ';});
+  let s='<svg width="'+w+'" height="'+h+'" style="display:block;font-family:inherit">';
+  s+='<line x1="'+X0+'" y1="'+top+'" x2="'+w+'" y2="'+top+'" stroke="#eee"/><line x1="'+X0+'" y1="'+(h-bot)+'" x2="'+w+'" y2="'+(h-bot)+'" stroke="#ccc"/>';
+  s+='<path d="'+d+'" fill="none" stroke="#0F6E56" stroke-width="1.8"/>';
+  s+='<text x="'+(X0-8)+'" y="'+(top+4)+'" text-anchor="end" font-size="11" fill="#999">'+fmtNum(hi)+'</text>';
+  s+='<text x="'+(X0-8)+'" y="'+(h-bot+4)+'" text-anchor="end" font-size="11" fill="#999">'+fmtNum(lo)+'</text>';
+  const minGap=42,labelIdx=[];let lastX=-Infinity;
+  for(let i=0;i<S.length;i++){
+    const x=X(i);
+    if(i===S.length-1){
+      while(labelIdx.length&&(x-X(labelIdx[labelIdx.length-1]))<minGap) labelIdx.pop();
+      labelIdx.push(i); break;
+    }
+    if(x-lastX>=minGap){labelIdx.push(i);lastX=x;}
+  }
+  const labelSet=new Set(labelIdx);
+  S.forEach((o,i)=>{
+    if(labelSet.has(i)) s+='<text x="'+X(i).toFixed(1)+'" y="'+(h-bot+16)+'" text-anchor="middle" font-size="10" fill="#999">'+toISO(o.date).slice(5)+'</text>';
+    s+='<circle cx="'+X(i).toFixed(1)+'" cy="'+Y(o.balance).toFixed(1)+'" r="1.6" fill="#0F6E56"><title>'+toISO(o.date)+' 餘額='+fmtNum(o.balance)+'</title></circle>';
+  });
+  s+='</svg>';
+  box.innerHTML=s;
+}
+el('go').onclick=()=>{clearTimeout(TIMER);poll();};
+poll();
 </script></body></html>"""
 
 def main():
