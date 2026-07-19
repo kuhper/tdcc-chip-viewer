@@ -283,10 +283,12 @@ def fav_view():
 LEND_URL   = "https://www.twse.com.tw/rwd/zh/marginTrading/TWTA1U"
 LEND_CACHE = os.path.join(DATA_DIR, "lending_cache")
 os.makedirs(LEND_CACHE, exist_ok=True)
-LEND_START = os.environ.get("LEND_START", "20230101")   # 預設回溯起點,可用環境變數調整
+LEND_START = os.environ.get("LEND_START") or (datetime.now()-timedelta(days=120)).strftime("%Y%m%d")  # 預設回溯~4個月,避免一次抓太多天被證交所擋
 LEND_COLS  = {"prev":15, "buy":16, "sell":17, "repay":18, "change":19, "balance":20, "limit":21}
+LEND_SLEEP = float(os.environ.get("LEND_SLEEP", "1.5"))   # 每抓一天間隔秒數,放慢速度避免觸發對方安全防護
+LEND_MAXFAIL = 5   # 連續失敗(很可能是被暫時封鎖)就中止,避免越擋越嚴重
 _LEND_LOCK = threading.Lock()
-_LEND_PROG = {"building": False, "done": 0, "total": 0, "cur": ""}
+_LEND_PROG = {"building": False, "done": 0, "total": 0, "cur": "", "blocked": False}
 
 def _lend_num(s):
     s=(s or "").replace(",","").strip()
@@ -342,18 +344,27 @@ def lend_build(start=None,end=None):
     with _LEND_LOCK:
         if _LEND_PROG["building"]: return
         _LEND_PROG["building"]=True
+    _LEND_PROG["blocked"]=False
     try:
         start=start or LEND_START
         end=end or datetime.now().strftime("%Y%m%d")
         days=lend_trading_days(start,end)
         todo=[d for d in days if not os.path.exists(lend_cache_path(d))]
         _LEND_PROG["total"]=len(days); _LEND_PROG["done"]=len(days)-len(todo)
+        nfail=0
         for d in todo:
             _LEND_PROG["cur"]=d
-            try: lend_get_day(d)
-            except Exception as e: print("  [借貸趨勢] %s 失敗:%s"%(d,e))
+            try:
+                lend_get_day(d); nfail=0
+            except Exception as e:
+                nfail+=1
+                print("  [借貸趨勢] %s 失敗(%d):%s"%(d,nfail,e))
+                if nfail>=LEND_MAXFAIL:
+                    print("  [借貸趨勢] 連續失敗過多,可能被證交所暫時封鎖,停止本次建立")
+                    _LEND_PROG["blocked"]=True
+                    break
             _LEND_PROG["done"]+=1
-            time.sleep(0.3)
+            time.sleep(LEND_SLEEP)
     finally:
         _LEND_PROG["building"]=False; _LEND_PROG["cur"]=""
 
@@ -790,6 +801,8 @@ async function poll(){
   if(j.progress&&j.progress.building){
     el('status').textContent='建立中… '+j.progress.done+'/'+j.progress.total+'（處理到 '+(j.progress.cur?toISO(j.progress.cur):'')+'）';
     clearTimeout(TIMER); TIMER=setTimeout(poll,2000);
+  }else if(j.progress&&j.progress.blocked){
+    el('status').innerHTML='<span style="color:#c0392b">⚠ 疑似被證交所暫時封鎖(連續抓取失敗),已停止。請稍後(建議至少等 30~60 分鐘)再按「更新 / 建立歷史」，或縮小日期區間。</span>';
   }else{
     el('status').textContent=S.length?('共 '+S.length+' 個交易日'):'尚無資料';
   }
